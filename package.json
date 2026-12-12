@@ -1,7 +1,7 @@
 {
   "name": "keymaster-app-publisher",
   "packageManager": "pnpm@11.5.1",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Keymaster App 发布 Vite 插件：URL 来源证明与 Files 目录打包签名的构建期实现（本地签名，私钥不出本机）",
   "type": "module",
   "main": "./dist/index.js",

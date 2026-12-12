@@ -130,7 +130,7 @@ export function canonicalizeJson(value: unknown): string {
 /* ============== 来源解析（WHATWG URL 语义，Node 实现） ============== */
 
 export interface AppFileEntry {path:string;mime:string;size:number;seedhashhex:string}
-export interface Publication {version:1;appVersion:string;kind:'url'|'files'|'both';appPublicKeyHex:string;name:string;description:string;url?:{address:string;icon:string};files?:{entrySeedhashhex:string;icon:string;files:AppFileEntry[]}}
+export interface Publication {version:1;appVersion:string;kind:'url'|'files'|'both';appPublicKeyHex:string;name:string;description:string;urls?:{address:string;icon:string}[];files?:{entrySeedhashhex:string;icon:string;files:AppFileEntry[]}}
 export interface PublicationProof {publication:Publication;signatureHex:string}
 function fields(value:any,keys:string[]):void {if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!==keys.sort().join(','))throw new Error('publication fields invalid')}
 function text(value:unknown,max:number,required=true):string {if(typeof value!=='string'||value!==value.trim()||(required&&!value)||[...value].length>max||/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value))throw new Error('publication text invalid');return value}
@@ -139,9 +139,20 @@ export function manifestPath(value:unknown):string {if(typeof value!=='string'||
 export function validatePublication(value:unknown):Publication {
  const p=value as Publication;const kind=p?.kind;
  if(!['url','files','both'].includes(kind))throw new Error('invalid publication kind');
- fields(p,['version','appVersion','kind','appPublicKeyHex','name','description',...(kind!=='files'?['url']:[]),...(kind!=='url'?['files']:[])]);
+ fields(p,['version','appVersion','kind','appPublicKeyHex','name','description',...(kind!=='files'?['urls']:[]),...(kind!=='url'?['files']:[])]);
  validateAppVersion(p.appVersion);if(p.version!==1)throw new Error('invalid publication version');assertAppPublicKeyHex(p.appPublicKeyHex);text(p.name,120);text(p.description,2000,false);
- if(kind!=='files'){fields(p.url,['address','icon']);for(const v of [p.url!.address,p.url!.icon])if(publicationURL(v)!==v||v.length>8192)throw new Error('noncanonical publication URL')}
+ if (kind !== 'files') {
+  if (!Array.isArray(p.urls) || p.urls.length === 0) throw new Error('publication URLs required');
+  const addresses = new Set<string>();
+  for (const entry of p.urls) {
+   fields(entry, ['address', 'icon']);
+   if (addresses.has(entry.address)) throw new Error('duplicate publication URL');
+   addresses.add(entry.address);
+   for (const value of [entry.address, entry.icon]) {
+    if (publicationURL(value) !== value || value.length > 8192) throw new Error('noncanonical publication URL');
+   }
+  }
+ }
  if(kind!=='url'){fields(p.files,['entrySeedhashhex','icon','files']);seedhash(p.files!.entrySeedhashhex);seedhash(p.files!.icon);if(!Array.isArray(p.files!.files)||p.files!.files.length>MAX_FILES_ENTRIES)throw new Error('invalid manifest');let last='';for(const f of p.files!.files){fields(f,['path','mime','size','seedhashhex']);manifestPath(f.path);if(f.path<=last)throw new Error('manifest must be sorted and unique');last=f.path;text(f.mime,256);if(!Number.isSafeInteger(f.size)||f.size<0)throw new Error('invalid file size');seedhash(f.seedhashhex)}if(!p.files!.files.some(f=>f.seedhashhex===p.files!.icon))throw new Error('icon seed absent from manifest')}
  return p;
 }
@@ -158,7 +169,7 @@ export function decodePublication(content:string):PublicationProof {
 export function verifyPublication(proof:PublicationProof,expectedOrigin?:string):Publication {
  encodePublication(proof);const p=proof.publication;
  if(!verifyHash(domainHash(PUBLICATION_DOMAIN,new TextEncoder().encode(canonicalPublicationJSON(p))),proof.signatureHex,p.appPublicKeyHex))throw new Error('publication signature mismatch');
- if(expectedOrigin!==undefined&&(!p.url||new URL(p.url.address).origin!==new URL(expectedOrigin).origin))throw new Error('publication origin mismatch');return p;
+ if(expectedOrigin!==undefined&&!p.urls?.some(entry => new URL(entry.address).origin === new URL(expectedOrigin).origin))throw new Error('publication origin mismatch');return p;
 }
 const oldNames=new Set(['keymaster-app-files','keymaster-app-url-proof','keymaster-app-name','keymaster-app-description','keymaster-app-icon']);
 function inspect(bytes:Uint8Array):{start:number;end:number;headEnd:number;content:string}|null {

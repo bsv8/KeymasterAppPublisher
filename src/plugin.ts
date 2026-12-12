@@ -17,8 +17,8 @@ export interface KeymasterPublisherOptions {
   resourceBaseUrl?: string;
   /** 本地 App 私钥文件路径（相对路径按进程工作目录解析）；缺失或非法直接失败，不自动生成。 */
   keyFile: string;
-  /** url/both 必填：完整入口 URL，从中计算签名 origin。 */
-  url?: string;
+  /** url/both 必填：完整入口 URL 列表，首项是默认入口。 */
+  urls?: readonly string[];
   /**
    * 机器可读摘要输出路径（必须在应用文件树之外）；缺省 false 表示仅控制台输出。
    */
@@ -55,8 +55,8 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
   const entry = "index.html";
   let configuredOrigin: string | undefined;
   if (mode === "url" || mode === "both") {
-    if (typeof options.url !== "string" || !options.url) fail("url/both 模式必须提供完整 URL");
-    configuredOrigin = new URL(publicationURL(options.url)).origin;
+    if (!options.urls?.length) fail("url/both 模式必须提供完整 URL 列表");
+    configuredOrigin = new URL(publicationURL(options.urls[0])).origin;
   }
   publicationDisplay(options);
   const manifestFile = options.manifestFile ?? false;
@@ -96,9 +96,9 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
         fs.cpSync(outAbs, candidate, { recursive: true });
         const entryRel = entry.split("/").join(path.sep);
         if (!fs.existsSync(path.join(candidate, entryRel))) fail(`入口文件缺失：${entry}`);
-        const packed=packDirectory({dir:candidate,appVersion:options.appVersion,privateKeyHex:key.privateKeyHex,mode,name:options.name,description:options.description,icon:options.icon,url:options.url,resourceBaseUrl:options.resourceBaseUrl});
+        const packed=packDirectory({dir:candidate,appVersion:options.appVersion,privateKeyHex:key.privateKeyHex,mode,name:options.name,description:options.description,icon:options.icon,urls:options.urls,resourceBaseUrl:options.resourceBaseUrl});
         let summary:KeymasterPublishSummary={mode,appVersion:options.appVersion,appPublicKeyHex:packed.appPublicKeyHex,origin:configuredOrigin,...mode!=='url'?{indexseedhashhex:packed.indexseedhashhex}:{},signatureHex:packed.signatureHex,files:packed.files.length,entryBytes:packed.entryBytes,totalBytes:packed.totalBytes};
-        verifyPublication(readPublicationBytes(fs.readFileSync(path.join(candidate,entryRel))),mode==='files'?undefined:options.url);
+        verifyPublication(readPublicationBytes(fs.readFileSync(path.join(candidate,entryRel))),mode==='files'?undefined:options.urls?.[0]);
         const finalFiles = collectBuildFiles(candidate);
         if (mode === "url") {
           summary.files = finalFiles.length - 1;

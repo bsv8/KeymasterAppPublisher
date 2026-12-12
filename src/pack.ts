@@ -5,7 +5,7 @@ import {secp256k1} from '@noble/curves/secp256k1.js';
 import {assertAppPublicKeyHex,masterSeedOfBytes,insertEmptyPublication,fillPublication,signPublication,readPublicationBytes,verifyPublication,verifyEntryBytes,type AppFileEntry,type Publication} from './format.js';
 export interface PackOptions {
   appVersion: string;
- dir:string;privateKeyHex:string;mode:'url'|'files'|'both';name:string;description?:string;icon:string;url?:string;resourceBaseUrl?:string;mimeMap?:Record<string,string>;
+ dir:string;privateKeyHex:string;mode:'url'|'files'|'both';name:string;description?:string;icon:string;urls?:readonly string[];resourceBaseUrl?:string;mimeMap?:Record<string,string>;
 }
 export interface PackResult {
   appPublicKeyHex: string;
@@ -105,11 +105,17 @@ export function packDirectory(opts: PackOptions): PackResult {
   const templatePath=path.join(root,entry);
   const aBytes=insertEmptyPublication(fs.readFileSync(templatePath));
   const payload:Publication={version:1,appVersion:opts.appVersion,kind:opts.mode,appPublicKeyHex,name:display.name,description:display.description};
-  if(opts.mode!=='files') {const address=publicationURL(opts.url);payload.url={address,icon:iconURL(address,display.icon,opts.resourceBaseUrl)}}
+  if (opts.mode !== 'files') {
+    if (!opts.urls?.length) throw new Error('publication URLs required');
+    payload.urls = opts.urls.map((url) => {
+      const address = publicationURL(url);
+      return { address, icon: iconURL(address, display.icon, opts.resourceBaseUrl) };
+    });
+  }
   if(opts.mode!=='url')payload.files={entrySeedhashhex:masterSeedOfBytes(aBytes).seedhashhex,icon:icon.seedhashhex,files};
   const proof=signPublication(payload,privLower);const bBytes=fillPublication(aBytes,proof);
   fs.writeFileSync(templatePath,bBytes);
-  verifyPublication(readPublicationBytes(fs.readFileSync(templatePath)),payload.url?.address);
+  verifyPublication(readPublicationBytes(fs.readFileSync(templatePath)),payload.urls?.[0]?.address);
   if(payload.files)verifyEntryBytes(fs.readFileSync(templatePath));
   return {appPublicKeyHex,indexseedhashhex:masterSeedOfBytes(bBytes).seedhashhex,signatureHex:proof.signatureHex,files,entryBytes:bBytes.length,totalBytes:totalBytes+bBytes.length};
 }

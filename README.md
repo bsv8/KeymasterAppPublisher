@@ -13,13 +13,13 @@ export default defineConfig({
     name: '我的应用',
     description: '应用介绍',
     icon: 'assets/icon.png',
-    url: 'https://example.com/app/index.php',
+    urls: ['https://example.com/app/index.php', 'https://vpn.example.com/app/'],
     resourceBaseUrl: 'https://example.com/app/'
   })]
 });
 ```
 
-url/both 必须提供完整 URL，由插件解析 canonical origin；files 无需 URL。只读取已有私钥文件，不自动生成身份。文件格式为 `{version:1,kind:"keymaster-app-key",appPublicKeyHex,privateKeyHex}`，公钥必须匹配私钥。私钥只存本机，不入 Git，不进入日志、浏览器模块或构建资源。
+url/both 必须提供非空的完整 URL 列表。首项是默认入口，所有入口由同一份证明签名。files 无需 URL。只读取已有私钥文件，不自动生成身份。文件格式为 `{version:1,kind:"keymaster-app-key",appPublicKeyHex,privateKeyHex}`，公钥必须匹配私钥。私钥只存本机，不入 Git，不进入日志、浏览器模块或构建资源。
 
 插件只在构建运行。其他 closeBundle 转换先完成，再由最后的串行 post closeBundle 完整收集最终文件、签署及自校验；同盘候选成功后替换输出，失败使构建失败并保留未签名输出。所有模式生成唯一 keymaster-app 记录和 JSON 外置总签名；Files/Both 额外绑定空 content 的原始入口 MasterSeed。重复构建必须从干净输出开始。
 
