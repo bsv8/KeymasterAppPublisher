@@ -14,6 +14,12 @@ importers:
       '@noble/hashes':
         specifier: ^2.2.0
         version: 2.4.0
+      acorn:
+        specifier: ^8.19.2
+        version: 8.19.2
+      app-manifest-protocol:
+        specifier: file:../AppManifestProtocol/typescript
+        version: file:../AppManifestProtocol/typescript
       parse5:
         specifier: 7.3.0
         version: 7.3.0
@@ -325,6 +331,19 @@ packages:
   '@types/node@24.19.2':
     resolution: {integrity: sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==}
 
+  acorn@8.19.2:
+    resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
+
+  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+    resolution: {directory: ../AppManifestProtocol/typescript, type: directory}
+    engines: {node: '>=20.19'}
+
+  cborg@5.1.11:
+    resolution: {integrity: sha512-oc6Pzg/gkTobxHZNgMmny+G99dOeBMbAmnGHcZWMKtolxZBIVwfi0Pj0khxEtNU8HMFdbT5sK0HmtgecDUPP0A==}
+    hasBin: true
+
   entities@6.0.1:
     resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
     engines: {node: '>=0.12'}
@@ -562,6 +581,16 @@ snapshots:
   '@types/node@24.19.2':
     dependencies:
       undici-types: 7.24.6
+
+  acorn@8.19.2: {}
+
+  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+    dependencies:
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      cborg: 5.1.11
+
+  cborg@5.1.11: {}
 
   entities@6.0.1: {}
 

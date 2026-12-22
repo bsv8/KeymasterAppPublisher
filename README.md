@@ -7,27 +7,60 @@ import { defineConfig } from 'vite';
 import { keymasterPublisher } from 'keymaster-app-publisher';
 
 export default defineConfig({
+  base: './', // files/both 必需（或关闭 build.modulePreload）
   plugins: [keymasterPublisher({appVersion:"0.1.2",
     mode: 'both', // url | files | both
     keyFile: '/本机已有/app.key.json',
     name: '我的应用',
     description: '应用介绍',
-    icon: 'assets/icon.png',
+    icon: 'icon.png', // 最终构建目录内的相对路径（构建产物中的文件）
     urls: ['https://example.com/app/index.php', 'https://vpn.example.com/app/'],
     resourceBaseUrl: 'https://example.com/app/'
   })]
 });
 ```
 
-url/both 必须提供非空的完整 URL 列表。首项是默认入口，所有入口由同一份证明签名。files 无需 URL。只读取已有私钥文件，不自动生成身份。文件格式为 `{version:1,kind:"keymaster-app-key",appPublicKeyHex,privateKeyHex}`，公钥必须匹配私钥。私钥只存本机，不入 Git，不进入日志、浏览器模块或构建资源。
+url/both 必须提供非空的完整 URL 列表。首项是默认入口。files 无需 URL。
+只读取已有私钥文件，不自动生成身份。文件格式为
+`{version:1,kind:"keymaster-app-key",appPublicKeyHex,privateKeyHex}`，公钥必须匹配私钥。
+私钥只存本机，不入 Git，不进入日志、浏览器模块或构建资源。
 
-插件只在构建运行。其他 closeBundle 转换先完成，再由最后的串行 post closeBundle 完整收集最终文件、签署及自校验；同盘候选成功后替换输出，失败使构建失败并保留未签名输出。所有模式生成唯一 keymaster-app 记录和 JSON 外置总签名；Files/Both 额外绑定空 content 的原始入口 MasterSeed。重复构建必须从干净输出开始。
+两种证明相互独立（同公钥、同发布版本）：
 
-构建日志输出摘要；可用 `manifestFile` 指定应用树外的机器可读摘要路径，父目录须已存在。应用树不写 keymaster-manifest.json。插件不连接钱包、不抓取网站、不上传市场、不执行应用代码、不启动服务，不提供 CLI 或密钥管理入口。市场页面或接口独立接受 URL、Files、组合提交。外部依赖运行时策略归 Client/宿主。
+- **URL 证明**（url/both）：在最终网站入口的实际 `<head>` 中写入唯一
+  `<meta name="keymaster-app" content="<base64url(规范JSON)>.<签名hex>">`；
+  规范 JSON 只含 `version:1, appVersion, kind:'url', appPublicKeyHex, name,
+  description, urls[]`，签名域 `keymaster.app-publication.v1`（既有规则不变）。
+  只有 URL 产物写入该记录；源码含既有或旧发布 meta 时构建失败。
+- **Files 应用单**（files/both）：按语法解析最终资源（HTML `src/href/srcset`、
+  CSS `url/@import`、JS 静态/动态导入、`new Worker/new URL`），从叶到根把确定为
+  构建依赖的引用改写为 `./<SeedHash>` 并逐层重算 Seed，签名生成确定性 CBOR
+  应用单（见 AppManifestProtocol）。证明不写回入口 HTML；构建期可用文件名，
+  运行时只交付哈希引用。循环依赖、逃出构建目录或未纳入集合的引用明确失败
+  （给出资源与引用位置），不回退 HTTP、不携带路径表。
 
-开发使用 `pnpm install`、`pnpm run typecheck`、`pnpm run build`。工程验收运行 `pnpm run e2e:publisher`，发布格式跨语言向量运行 `pnpm run parity:app-publication`。协议正文见[应用发布与公钥身份](../BSV8_Engineering/docs/keymaster.cc/requirements/应用发布与公钥身份.md)。
+产物：
 
+- URL 网站输出到配置的 `outDir`（默认 `dist/`），可被普通浏览器打开；
+- Files 交付到同级 `<outDir>-files/`（可用 `filesOutDir` 覆盖，须在输出目录之外）：
+  `app.cbor` 为签名应用单，`resources/<SeedHash>` 为逐个按内容落盘的转换后文件字节。
 
-资料只从插件配置读取。名称必填、最多120 Unicode码点；介绍可选、最多2000码点。icon 必须是最终构建目录内真实普通文件的相对路径，三个模式均检查其存在。URL 图标按 resourceBaseUrl（缺省首页所在目录）逐段编码；Files 图标记录 MasterSeed seedhash，不是路径或普通 SHA256。源码已有发布记录或旧发布 meta 会明确失败。发布记录不设证明专用长度上限，只受入口 HTML 读取上限、清单项数与各传输通道通用帧限制约束；不删减 Both 文件清单。
+`filesExclude` 可按相对路径排除默认纳入的文件（默认含全部构建产物与 public 产物）；
+被排除文件仍有静态引用时构建失败。Files 构建要求 Vite `base:'./'`，或关闭
+`build.modulePreload`：Vite 预加载助手会按 base 给依赖字符串加前缀（默认基址
+`/` 下是沙箱内无法保真的运行时拼接），插件在配置解析期明确拒绝并给出补救方法。
 
-应用发布版本 `appVersion` 为必填签名字段，格式为 `0.1.2`（三段非负整数，不允许前导零、前缀或后缀），与格式字段 `version:1` 无关。同公钥高版本及同版本的后一次成功提交整份覆盖全部发布参数；低版本拒绝。当前最多一个 URL 与一个 Files 渠道，缺席渠道清除，用户权限和收藏不属于发布参数。
+构建日志输出摘要（公钥、渠道签名、应用单与入口 Seed Hash、资源数与总字节）；
+可用 `manifestFile` 指定应用树外的机器可读摘要路径，父目录须已存在。
+插件不连接钱包、不抓取网站、不上传市场、不执行应用代码、不启动服务，
+不提供 CLI 或密钥管理入口。重复构建必须从干净输出开始。
+
+资料只从插件配置读取。名称必填、最多120 Unicode码点；介绍可选、最多2000码点；
+icon 是最终构建目录内真实普通文件的相对路径，URL 图标按 resourceBaseUrl
+（缺省首页所在目录）逐段编码，Files 图标以原始图片字节内嵌进应用单
+（限 PNG/JPEG/WebP，最大 256 KiB）。入口 HTML 沿用 16 MiB 读取上限；
+应用单无业务大小上限（仅受平台能力限制），资源记录最多 100000 条。
+
+开发使用 `pnpm install`、`pnpm run typecheck`、`pnpm run build`。
+协议正文见工程仓 `docs/AppManifestProtocol/README.md` 与
+`docs/keymaster.cc/requirements/应用发布与公钥身份.md`。
