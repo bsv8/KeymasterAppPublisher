@@ -5,4 +5,4 @@
  * 私钥只存于本地密钥文件，缺失或非法直接失败，不自动生成。
  */
 export { keymasterPublisher } from "./plugin.js";
-export type { KeymasterPublisherMode, KeymasterPublisherOptions, KeymasterPublishSummary } from "./plugin.js";
+export type { KeymasterPublisherOptions, KeymasterPublishSummary } from "./plugin.js";

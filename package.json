@@ -1,7 +1,7 @@
 {
   "name": "keymaster-app-publisher",
   "packageManager": "pnpm@11.5.1",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Keymaster App 发布 Vite 插件：URL 来源证明与 Files 应用单（哈希引用改写）的构建期实现（本地签名，私钥不出本机）",
   "type": "module",
   "main": "./dist/index.js",
@@ -19,15 +19,15 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/build-verify.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prepublishOnly": "pnpm run typecheck"
+    "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
     "acorn": "^8.19.2",
-    "app-manifest-protocol": "0.1.0",
+    "app-manifest-protocol": "0.2.0",
     "parse5": "7.3.0"
   },
   "peerDependencies": {
@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vite": "^5.4.0"
   },

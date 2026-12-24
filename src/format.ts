@@ -129,15 +129,15 @@ export function canonicalizeJson(value: unknown): string {
 
 /* ============== 来源解析（WHATWG URL 语义，Node 实现） ============== */
 
-export interface Publication {version:1;appVersion:string;kind:'url';appPublicKeyHex:string;name:string;description:string;urls:{address:string;icon:string}[]}
+export interface Publication {version:1;appVersion:string;kind:'url';appPublicKeyHex:string;entrySeedHashHex:string;name:string;description:string;urls:{address:string;icon:string}[]}
 export interface PublicationProof {publication:Publication;signatureHex:string}
 function fields(value:any,keys:string[]):void {if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!==keys.sort().join(','))throw new Error('publication fields invalid')}
 function text(value:unknown,max:number,required=true):string {if(typeof value!=='string'||value!==value.trim()||(required&&!value)||[...value].length>max||/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value))throw new Error('publication text invalid');return value}
 export function validatePublication(value:unknown):Publication {
  const p=value as Publication;
  if(p?.kind!=='url')throw new Error('invalid publication kind: URL proof only signs the url channel');
- fields(p,['version','appVersion','kind','appPublicKeyHex','name','description','urls']);
- validateAppVersion(p.appVersion);if(p.version!==1)throw new Error('invalid publication version');assertAppPublicKeyHex(p.appPublicKeyHex);text(p.name,120);text(p.description,2000,false);
+ fields(p,['version','appVersion','kind','appPublicKeyHex','entrySeedHashHex','name','description','urls']);
+ validateAppVersion(p.appVersion);if(p.version!==1)throw new Error('invalid publication version');assertAppPublicKeyHex(p.appPublicKeyHex);if(typeof p.entrySeedHashHex!=='string'||!/^[0-9a-f]{64}$/.test(p.entrySeedHashHex))throw new Error('invalid entrySeedHashHex');text(p.name,120);text(p.description,2000,false);
  if (!Array.isArray(p.urls) || p.urls.length === 0) throw new Error('publication URLs required');
  const addresses = new Set<string>();
  for (const entry of p.urls) {
@@ -187,6 +187,17 @@ export function insertEmptyPublication(bytes:Uint8Array):Uint8Array {
 function splice(bytes:Uint8Array,start:number,end:number,value:Uint8Array):Uint8Array {const out=new Uint8Array(start+value.length+bytes.length-end);out.set(bytes.subarray(0,start));out.set(value,start);out.set(bytes.subarray(end),start+value.length);return out}
 export function fillPublication(bytes:Uint8Array,proof:PublicationProof):Uint8Array {const rec=inspect(bytes);if(!rec||rec.content)throw new Error('empty publication record required');return splice(bytes,rec.start,rec.end,new TextEncoder().encode(encodePublication(proof)))}
 export function readPublicationBytes(bytes:Uint8Array):PublicationProof {const rec=inspect(bytes);if(!rec)throw new Error('publication missing');return decodePublication(rec.content)}
+export interface PublicationRecordLocation {start:number;end:number;headEnd:number;content:string}
+/** 与构建端共用同一 HTML 解析定位规则（离线验证器打包复用本函数，禁止另写扫描器）。 */
+export function inspectPublication(bytes:Uint8Array):PublicationRecordLocation|null {return inspect(bytes)}
+/** 构建分流前统一检查：源码入口不得自带 keymaster-app 记录或废弃标签（纯 Files 与 URL 路径一致）。 */
+export function assertNoExistingPublication(bytes:Uint8Array):void {if(inspect(bytes))throw new Error('remove existing keymaster-app record')}
+/** 空证明入口 A 的 Seed Hash（H_A），即 URL 证明内签名的 entrySeedHashHex。 */
+export function emptyEntrySeedHashHex(aBytes:Uint8Array):string {return masterSeedOfBytes(aBytes).seedhashhex}
+/** 从完整入口 B 按原始字节范围清空 content 值，还原 A（不删除标签、不重序列化）。 */
+export function restoreEmptyEntryBytes(bBytes:Uint8Array):Uint8Array {const rec=inspect(bBytes);if(!rec)throw new Error('publication missing');return splice(bBytes,rec.start,rec.end,new Uint8Array(0))}
+/** 对完整入口 B 复算 H_A 并与证明内签名字段比对。 */
+export function verifyEntrySeedHash(bBytes:Uint8Array):boolean {const proof=readPublicationBytes(bBytes);return emptyEntrySeedHashHex(restoreEmptyEntryBytes(bBytes))===proof.publication.entrySeedHashHex}
 /** Files 身份只来自已验证应用单；入口内不再承载 Files 证明，旧入口签名一律拒绝。 */
 export function verifyEntryBytes(bytes:Uint8Array):never {void bytes;throw new Error('Files proof inside entry was removed; verify the signed app manifest instead')}
 export function masterSeedOfBytes(data: Uint8Array): { seed: Uint8Array; seedhashhex: string } {

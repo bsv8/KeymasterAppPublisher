@@ -4,53 +4,51 @@ import type { Plugin } from 'vite';
 import { loadKeyFile } from './keys.js';
 import { publicationDisplay, publicationURL } from './display.js';
 import { collectBuildFiles, packDirectory } from './pack.js';
-import { readPublicationBytes, verifyPublication, validateAppVersion } from './format.js';
-
-export type KeymasterPublisherMode = 'url' | 'files' | 'both';
+import { generateDeployFiles } from './deploy.js';
+import { VERIFY_HTML } from './verify.js';
+import { parseAppManifest, seedOfBytes } from 'app-manifest-protocol';
+import { validateAppVersion } from './format.js';
 
 export interface KeymasterPublisherOptions {
-  /** url：仅 URL 来源证明；files：仅 Files 应用单；both：两产物独立签名（同公钥与版本）。 */
-  mode: KeymasterPublisherMode;
   appVersion: string;
   name: string;
   description?: string;
   icon: string;
-  resourceBaseUrl?: string;
   /** 本地 App 私钥文件路径（相对路径按进程工作目录解析）；缺失或非法直接失败，不自动生成。 */
   keyFile: string;
-  /** url/both 必填：完整入口 URL 列表，首项是默认入口。 */
+  /**
+   * 完整入口 URL 列表，首项是默认入口。
+   * 省略：纯 Files 构建（无 URL 证明，入口无 keymaster-app 标签）；
+   * 非空数组：同一哈希产物同时带 URL 证明与应用单。显式空数组非法。
+   */
   urls?: readonly string[];
   /**
    * 机器可读摘要输出路径（必须在应用文件树之外）；缺省 false 表示仅控制台输出。
    */
   manifestFile?: string | false;
   /**
-   * Files 资源排除列表（相对构建目录的 POSIX 路径）。默认纳入全部构建产物（含 public 产物）；
+   * 资源排除列表（相对构建目录的 POSIX 路径）。默认纳入全部构建产物（含 public 产物）；
    * 被排除文件若仍被静态引用，构建失败。
    */
   filesExclude?: readonly string[];
-  /**
-   * Files 交付目录；缺省为输出目录同级 `<outDir>-files`（如 dist-files）。
-   * 必须在输出目录之外。
-   */
-  filesOutDir?: string;
 }
 
 export interface KeymasterPublishSummary {
-  mode: KeymasterPublisherMode;
   appVersion: string;
   appPublicKeyHex: string;
   origin?: string;
-  /** URL 证明签名（url/both）。 */
+  /** URL 证明签名（配置 urls 时）。 */
   signatureHex?: string;
-  /** Files 应用单 Seed Hash（files/both）。 */
-  manifestSeedHashHex?: string;
-  entrySeedHashHex?: string;
-  /** Files 资源记录数（files/both）；URL 模式为构建文件数（不含入口）。 */
+  /** 应用单 Seed Hash。 */
+  manifestSeedHashHex: string;
+  /** 最终入口哈希：有 URL 时为 H_B，纯 Files 为转换后入口哈希。 */
+  entrySeedHashHex: string;
+  /** 有 URL 时为 H_A（空证明入口哈希）；纯 Files 省略。 */
+  emptyEntrySeedHashHex?: string;
+  /** 唯一资源记录数。 */
   files: number;
   entryBytes: number;
   totalBytes: number;
-  filesOutDir?: string;
 }
 
 function fail(message: string): never {
@@ -64,14 +62,18 @@ function resolveKeyFile(keyFile: string): string {
 
 export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
   if (!options || typeof options !== 'object') fail('options 必填');
+  if ('mode' in options) fail('mode 已移除：构建只输出一套哈希产物；是否带 URL 证明由 urls 是否省略决定');
+  if ('filesOutDir' in options) fail('filesOutDir 已移除：应用单与 resources 直接写入输出目录');
+  if ('resourceBaseUrl' in options) fail('resourceBaseUrl 已移除：图标与全部资源同目录部署，HTTP 挂载由部署配置的单一目录决定');
   validateAppVersion(options.appVersion);
-  const mode = options.mode;
-  if (mode !== 'url' && mode !== 'files' && mode !== 'both') fail('mode 必须为 url|files|both');
   const keyFile = resolveKeyFile(options.keyFile);
   const entry = 'index.html';
   let configuredOrigin: string | undefined;
-  if (mode === 'url' || mode === 'both') {
-    if (!options.urls?.length) fail('url/both 模式必须提供完整 URL 列表');
+  if (options.urls !== undefined) {
+    if (!Array.isArray(options.urls) || options.urls.length === 0) {
+      fail('urls 显式空数组非法：省略 urls 构建纯 Files，配置 URL 时必须为非空完整 URL 列表');
+    }
+    for (const url of options.urls) publicationURL(url);
     configuredOrigin = new URL(publicationURL(options.urls[0]!)).origin;
   }
   publicationDisplay(options);
@@ -83,7 +85,6 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
       fail(`filesExclude 路径非法：${String(rel)}`);
     }
   }
-  if (options.filesOutDir !== undefined && (typeof options.filesOutDir !== 'string' || !options.filesOutDir)) fail('filesOutDir must be a nonempty path');
 
   let outputDirectory: string | undefined;
   const plugin: Plugin = {
@@ -92,11 +93,11 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
     apply: 'build',
     configResolved(config) {
       if (config.build.watch || config.build.write === false) fail('publication requires a completed build with write enabled and watch disabled');
-      if (mode !== 'url' && config.build.modulePreload !== false && config.base !== './') {
+      if (config.build.modulePreload !== false && config.base !== './') {
         // Vite modulepreload 助手会按 base 给依赖字符串加前缀（默认 "/"），
         // 这是沙箱内无法保真的运行时拼接路径。要求显式相对基址或关闭预加载，
-        // 不静默生成在沙箱中不可运行的应用单。
-        fail(`Files 构建要求 Vite base 为 './' 或关闭 build.modulePreload（当前 base=${JSON.stringify(config.base)}）；modulepreload 助手的前缀拼接无法在沙箱内按内容哈希保真`);
+        // 不静默生成不可运行的哈希产物。
+        fail(`统一哈希构建要求 Vite base 为 './' 或关闭 build.modulePreload（当前 base=${JSON.stringify(config.base)}）；modulepreload 助手的前缀拼接无法在沙箱内按内容哈希保真`);
       }
       const plugins = config.plugins as Plugin[];
       const index = plugins.indexOf(plugin);
@@ -118,83 +119,77 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
         const key = loadKeyFile(keyFile);
         const workRoot = fs.mkdtempSync(path.join(path.dirname(outAbs), '.keymaster-publisher-'));
         const candidate = path.join(workRoot, 'candidate');
+        const output = path.join(workRoot, 'output');
         const backup = path.join(workRoot, 'backup');
         try {
           fs.cpSync(outAbs, candidate, { recursive: true });
           const entryRel = entry.split('/').join(path.sep);
           if (!fs.existsSync(path.join(candidate, entryRel))) fail(`入口文件缺失：${entry}`);
 
-          // URL 证明只写入候选副本的入口；Files 转换以原始输出树为准，二者独立。
           const packed = packDirectory({
             dir: candidate,
             appVersion: options.appVersion,
             privateKeyHex: key.privateKeyHex,
-            mode,
             name: options.name,
             description: options.description,
             icon: options.icon,
             urls: options.urls,
-            resourceBaseUrl: options.resourceBaseUrl,
             filesExclude,
           });
 
-          let summary: KeymasterPublishSummary = {
-            mode,
+          const summary: KeymasterPublishSummary = {
             appVersion: options.appVersion,
             appPublicKeyHex: packed.appPublicKeyHex,
             origin: configuredOrigin,
             signatureHex: packed.signatureHex,
             manifestSeedHashHex: packed.manifestSeedHashHex,
             entrySeedHashHex: packed.entrySeedHashHex,
+            emptyEntrySeedHashHex: packed.emptyEntrySeedHashHex,
             files: packed.resourceCount,
             entryBytes: packed.entryBytes,
             totalBytes: packed.totalBytes,
           };
 
-          if (mode !== 'files') {
-            verifyPublication(readPublicationBytes(fs.readFileSync(path.join(candidate, entryRel))), options.urls?.[0]);
-          } else {
-            // files 模式不修改网站输出：候选副本仅用于转换验证，不回写。
-            summary.files = packed.resourceCount;
+          // 生成整套候选交付树（app.kapp + resources + 四份部署辅助文件）。
+          const resourcesDir = path.join(output, 'resources');
+          fs.mkdirSync(resourcesDir, { recursive: true });
+          fs.writeFileSync(path.join(output, 'app.kapp'), Buffer.from(packed.manifestRaw));
+          for (const r of packed.resources) {
+            fs.writeFileSync(path.join(resourcesDir, r.hash), Buffer.from(r.bytes));
           }
-          if (mode === 'url') {
-            const finalFiles = collectBuildFiles(candidate);
-            summary.files = finalFiles.length - 1;
-            summary.totalBytes = finalFiles.reduce((sum, file) => sum + fs.statSync(path.join(candidate, file)).size, 0);
-          }
+          const deployFiles = generateDeployFiles({
+            name: options.name,
+            appVersion: options.appVersion,
+            appPublicKeyHex: packed.appPublicKeyHex,
+            manifestSeedHashHex: packed.manifestSeedHashHex,
+            entrySeedHashHex: packed.entrySeedHashHex,
+            emptyEntrySeedHashHex: packed.emptyEntrySeedHashHex,
+            resources: packed.resources,
+          });
+          for (const f of deployFiles) fs.writeFileSync(path.join(output, f.path), f.content);
+          fs.writeFileSync(path.join(output, 'verify.html'), VERIFY_HTML);
 
-          // 私钥泄漏扫描：URL 候选树 + Files 交付文件（应用单与按哈希落盘资源）。
+          // 从实际写出的 app.kapp 回读验单并核对哈希。
+          const writtenRaw = new Uint8Array(fs.readFileSync(path.join(output, 'app.kapp')));
+          const parsed = parseAppManifest(writtenRaw);
+          if (seedOfBytes(writtenRaw).seedHashHex !== packed.manifestSeedHashHex) fail('written app.kapp seed hash mismatch');
+          if (Buffer.from(parsed.entry).toString('hex') !== packed.entrySeedHashHex) fail('written app.kapp entry mismatch');
+
+          // 私钥泄漏扫描：最终资源、应用单与部署辅助文件；候选输入树一并扫描。
           const leakScan = (bytes: Buffer, where: string) => {
             if (bytes.includes(key.privateKeyHex) || bytes.includes(Buffer.from(key.privateKeyHex, 'hex'))) {
               fail(`private key material found in build output: ${where}`);
             }
           };
           for (const file of collectBuildFiles(candidate)) {
-            leakScan(fs.readFileSync(path.join(candidate, file)), file);
+            leakScan(fs.readFileSync(path.join(candidate, file)), `input ${file}`);
           }
-          if (packed.transformedFiles) {
-            for (const [hash, bytes] of packed.transformedFiles) leakScan(Buffer.from(bytes), `files resource ${hash}`);
-          }
-          if (packed.manifestRaw) leakScan(Buffer.from(packed.manifestRaw), 'app.cbor');
+          for (const r of packed.resources) leakScan(Buffer.from(r.bytes), `resource ${r.hash}`);
+          leakScan(Buffer.from(packed.manifestRaw), 'app.kapp');
+          for (const f of deployFiles) leakScan(Buffer.from(f.content), f.path);
+          leakScan(Buffer.from(VERIFY_HTML), 'verify.html');
 
-          // Files 交付目录：<outDir>-files（可由 filesOutDir 覆盖，必须在输出目录之外）。
-          let filesOutAbs: string | undefined;
-          if (mode !== 'url') {
-            filesOutAbs = options.filesOutDir ? path.resolve(options.filesOutDir) : `${outAbs}-files`;
-            const realOut = fs.realpathSync(outAbs);
-            const filesParent = fs.existsSync(path.dirname(filesOutAbs)) ? fs.realpathSync(path.dirname(filesOutAbs)) : path.resolve(path.dirname(filesOutAbs));
-            const realFilesTarget = path.join(filesParent, path.basename(filesOutAbs));
-            if (realFilesTarget === realOut || realFilesTarget.startsWith(realOut + path.sep)) fail('filesOutDir 必须在输出目录之外');
-            const resourcesDir = path.join(filesOutAbs, 'resources');
-            fs.rmSync(filesOutAbs, { recursive: true, force: true });
-            fs.mkdirSync(resourcesDir, { recursive: true });
-            fs.writeFileSync(path.join(filesOutAbs, 'app.cbor'), Buffer.from(packed.manifestRaw!));
-            for (const [hash, bytes] of packed.transformedFiles!) {
-              fs.writeFileSync(path.join(resourcesDir, hash), Buffer.from(bytes));
-            }
-            summary.filesOutDir = filesOutAbs;
-          }
-
+          let manifestTarget: string | undefined;
           if (typeof manifestFile === 'string' && manifestFile) {
             const target = path.resolve(manifestFile);
             const parent = fs.realpathSync(path.dirname(target));
@@ -202,20 +197,22 @@ export function keymasterPublisher(options: KeymasterPublisherOptions): Plugin {
             const realOut = fs.realpathSync(outAbs);
             if (realTarget === realOut || realTarget.startsWith(realOut + path.sep)) fail('manifestFile 必须在应用文件树之外');
             if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) fail('manifestFile cannot be a symlink');
-            fs.writeFileSync(target, `${JSON.stringify(summary, null, 2)}\n`);
+            manifestTarget = target;
           }
 
-          if (mode !== 'files') {
-            // 原子替换：候选目录整体搬入输出目录（仅 URL 模式改网站产物）。
-            fs.rmSync(backup, { recursive: true, force: true });
-            fs.renameSync(outAbs, backup);
-            try {
-              fs.renameSync(candidate, outAbs);
-            } catch (err) {
-              fs.renameSync(backup, outAbs);
-              throw err;
-            }
-            fs.rmSync(backup, { recursive: true, force: true });
+          // 整代切换：候选完整校验后才替换输出目录，失败不半更新。
+          fs.rmSync(backup, { recursive: true, force: true });
+          fs.renameSync(outAbs, backup);
+          try {
+            fs.renameSync(output, outAbs);
+          } catch (err) {
+            fs.renameSync(backup, outAbs);
+            throw err;
+          }
+          fs.rmSync(backup, { recursive: true, force: true });
+
+          if (manifestTarget) {
+            fs.writeFileSync(manifestTarget, `${JSON.stringify(summary, null, 2)}\n`);
           }
 
           console.log(

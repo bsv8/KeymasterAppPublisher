@@ -17,8 +17,7 @@ export function publicationURL(value:unknown):string {
  if(typeof value!=='string')throw new Error('complete HTTP(S) URL required');
  const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error('HTTP(S) URL without credentials required');return u.href;
 }
-export function iconURL(address:string,icon:string,resourceBaseUrl?:string):string {
- const base=resourceBaseUrl===undefined?new URL('.',address).href:publicationURL(resourceBaseUrl);
- if(!base.endsWith('/')||new URL(base).search||new URL(base).hash)throw new Error('resourceBaseUrl must be an HTTP(S) directory ending in /');
- return new URL(icon.split('/').map(encodeURIComponent).join('/'),base).href;
+/** 签署图标地址：按浏览器相对 URL 规则在该签署入口同目录解析 ./<图标哈希>。 */
+export function iconURL(address:string,iconHash:string):string {
+ return new URL('./' + iconHash, address).href;
 }

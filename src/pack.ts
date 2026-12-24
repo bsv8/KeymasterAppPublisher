@@ -2,7 +2,7 @@ import { publicationDisplay, publicationURL, iconURL } from './display.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { assertAppPublicKeyHex, masterSeedOfBytes, insertEmptyPublication, fillPublication, signPublication, readPublicationBytes, verifyPublication } from './format.js';
+import { assertAppPublicKeyHex, assertNoExistingPublication, masterSeedOfBytes, insertEmptyPublication, fillPublication, signPublication, restoreEmptyEntryBytes, verifyPublication } from './format.js';
 import { extractInlineScripts, scanCssRefs, scanHtmlRefs, scanJsRefs, localRefPath, resolveRef, type TextRef } from './refs.js';
 import { signAppManifest, parseAppManifest, seedOfBytes, type AppManifestResource } from 'app-manifest-protocol';
 
@@ -10,31 +10,40 @@ export interface PackOptions {
   appVersion: string;
   dir: string;
   privateKeyHex: string;
-  mode: 'url' | 'files' | 'both';
   name: string;
   description?: string;
   icon: string;
+  /** 省略：纯 Files（无 URL 证明）；非空数组：统一产物带 URL 证明。显式空数组非法。 */
   urls?: readonly string[];
-  resourceBaseUrl?: string;
   mimeMap?: Record<string, string>;
-  /** 排除的相对文件路径（不进入 Files 资源集合；仍被引用时构建失败）。 */
+  /** 排除的相对文件路径（不进入资源集合；仍被引用时构建失败）。 */
   filesExclude?: readonly string[];
+}
+
+export interface PackedResource {
+  hash: string;
+  mime: string;
+  size: number;
+  bytes: Uint8Array;
 }
 
 export interface PackResult {
   appPublicKeyHex: string;
-  /** URL 证明签名（url/both 模式）。 */
+  /** URL 证明签名（配置 URL 时）。 */
   signatureHex?: string;
-  /** Files 应用单最终字节与 Seed Hash（files/both 模式）。 */
-  manifestRaw?: Uint8Array;
-  manifestSeedHashHex?: string;
-  entrySeedHashHex?: string;
-  /** 已签名资源（按最终字节去重后的逻辑文件列表摘要）。 */
+  /** 应用单最终字节（恒生成）。 */
+  manifestRaw: Uint8Array;
+  manifestSeedHashHex: string;
+  /** 最终入口哈希：有 URL 时为 H_B，纯 Files 为转换后入口哈希。 */
+  entrySeedHashHex: string;
+  /** 有 URL 时为 H_A（空证明入口哈希）；纯 Files 不设置。 */
+  emptyEntrySeedHashHex?: string;
+  // 部署配置不从签署地址推导路由：单挂载由部署者选定，故打包结果不收集入口路径或图标路由。
   resourceCount: number;
   entryBytes: number;
   totalBytes: number;
-  /** 转换后文件字节（rel -> bytes），供插件写入 dist-files/resources。 */
-  transformedFiles?: Map<string, Uint8Array>;
+  /** 唯一最终资源（按 Seed Hash 去重），供写入 resources/ 与生成部署配置。 */
+  resources: PackedResource[];
 }
 
 const DEFAULT_MIME: Record<string, string> = {
@@ -251,9 +260,10 @@ function loadTree(root: string): Map<string, Uint8Array> {
 }
 
 /**
- * 在目录副本上完成 URL 证明（url/both）与/或 Files 转换+应用单（files/both）。
- * URL 模式原地写入入口证明；Files 只生成 manifestRaw 与转换后字节，
- * 不修改目录中的文件（插件负责写入 dist-files）。
+ * 单一数据流：先对最终输入做哈希引用转换；配置 URL 时在转换后入口上插入
+ * 空证明记录求 H_A、签名、回填得到 B 并以 B 替换入口字节/种子/哈希；
+ * 省略 urls 时不插证明、直接用转换后入口。最后按唯一 MIME 去重并签应用单。
+ * 不写回输入目录（插件负责落盘整套交付文件）。
  */
 export function packDirectory(opts: PackOptions): PackResult {
   const root = path.resolve(opts.dir);
@@ -265,88 +275,99 @@ export function packDirectory(opts: PackOptions): PackResult {
   const pubBytes = secp256k1.getPublicKey(Buffer.from(privLower, 'hex'), true);
   const appPublicKeyHex = assertAppPublicKeyHex(Buffer.from(pubBytes).toString('hex'));
   const display = publicationDisplay(opts);
+  // 分流前统一拒绝源码入口自带的证明/废弃标签：纯 Files 不得携带任何 keymaster-app 元数据。
+  assertNoExistingPublication(allFiles.get(entry)!);
+
+  if (opts.urls !== undefined && opts.urls.length === 0) {
+    throw new Error('urls 显式空数组非法：省略 urls 表示纯 Files 构建，配置 URL 时必须为非空列表');
+  }
 
   const result: PackResult = {
     appPublicKeyHex,
     resourceCount: 0,
-    entryBytes: allFiles.get(entry)!.length,
-    totalBytes: [...allFiles.values()].reduce((n, b) => n + b.length, 0),
+    entryBytes: 0,
+    totalBytes: 0,
+    manifestRaw: new Uint8Array(0),
+    manifestSeedHashHex: '',
+    entrySeedHashHex: '',
+    resources: [],
   };
 
-  if (opts.mode !== 'files') {
-    if (!opts.urls?.length) throw new Error('publication URLs required');
-    const iconRel = display.icon;
-    if (!allFiles.has(iconRel)) throw new Error('icon must exist in final build files');
+  const exclude = new Set(opts.filesExclude ?? []);
+  const transformed = transformFiles(allFiles, { mimeMap: opts.mimeMap ?? {}, exclude });
+  const iconRel = display.icon;
+  const iconFile = transformed.get(iconRel);
+  if (!iconFile) throw new Error('icon must exist in final build files (and not be excluded)');
+  if (iconFile.bytes.length > 256 * 1024) throw new Error('icon exceeds 256 KiB');
+  let entryFile = transformed.get(entry)!;
+
+  if (opts.urls !== undefined) {
+    const aBytes = insertEmptyPublication(entryFile.bytes);
+    const proofEntrySeedHashHex = masterSeedOfBytes(aBytes).seedhashhex;
     const payload = {
       version: 1 as const,
       appVersion: opts.appVersion,
       kind: 'url' as const,
       appPublicKeyHex,
+      entrySeedHashHex: proofEntrySeedHashHex,
       name: display.name,
       description: display.description,
       urls: opts.urls.map((url) => {
         const address = publicationURL(url);
-        return { address, icon: iconURL(address, display.icon, opts.resourceBaseUrl) };
+        return { address, icon: iconURL(address, iconFile.seedHashHex) };
       }),
     };
-    const templatePath = path.join(root, entry);
-    const aBytes = insertEmptyPublication(allFiles.get(entry)!);
     const proof = signPublication(payload, privLower);
     const bBytes = fillPublication(aBytes, proof);
-    fs.writeFileSync(templatePath, bBytes);
-    verifyPublication(readPublicationBytes(fs.readFileSync(templatePath)), payload.urls[0]!.address);
-    result.signatureHex = proof.signatureHex;
-    result.entryBytes = bBytes.length;
-  }
-
-  if (opts.mode !== 'url') {
-    const exclude = new Set(opts.filesExclude ?? []);
-    const transformed = transformFiles(allFiles, { mimeMap: opts.mimeMap ?? {}, exclude });
-    const iconRel = display.icon;
-    const iconFile = transformed.get(iconRel);
-    if (!iconFile) throw new Error('icon must exist in final build files (and not be excluded)');
-    if (iconFile.bytes.length > 256 * 1024) throw new Error('icon exceeds 256 KiB');
-    const entryFile = transformed.get(entry)!;
-
-    // 按 (seedHash, mime) 去重；同哈希仅 GET 一次、总大小只算一次在消费侧按哈希计。
-    const seen = new Set<string>();
-    const resources: AppManifestResource[] = [];
-    const byHashBytes = new Map<string, Uint8Array>();
-    for (const rel of [...transformed.keys()].sort()) {
-      const f = transformed.get(rel)!;
-      const key = `${f.seedHashHex}\n${f.mime}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      resources.push({ seed: f.seed, mime: f.mime, size: f.bytes.length });
-      byHashBytes.set(f.seedHashHex, f.bytes);
+    const restored = restoreEmptyEntryBytes(bBytes);
+    if (restored.length !== aBytes.length || !restored.every((v, i) => v === aBytes[i])) {
+      throw new Error('entry proof fill/restore round-trip mismatch');
     }
-    const pubHexBytes = Buffer.from(appPublicKeyHex, 'hex');
-    const { raw } = signAppManifest(
-      {
-        appPublicKey: new Uint8Array(pubHexBytes),
-        appVersion: opts.appVersion,
-        name: display.name,
-        description: display.description,
-        icon: { mediaType: iconMediaType(iconRel), data: iconFile.bytes },
-        entry: Buffer.from(entryFile.seedHashHex, 'hex'),
-        resources,
-      },
-      privLower,
-    );
-    // 回读验单
-    const parsed = parseAppManifest(raw);
-    if (Buffer.from(parsed.appPublicKey).toString('hex') !== appPublicKeyHex) throw new Error('manifest pubkey mismatch');
-    const transformedFiles = new Map<string, Uint8Array>();
-    for (const [hash, bytes] of byHashBytes) transformedFiles.set(hash, bytes);
-    result.manifestRaw = raw;
-    result.manifestSeedHashHex = seedOfBytes(raw).seedHashHex;
-    result.entrySeedHashHex = entryFile.seedHashHex;
-    result.resourceCount = resources.length;
-    result.transformedFiles = transformedFiles;
-    result.entryBytes = entryFile.bytes.length;
-    result.totalBytes = [...transformed.values()].reduce((n, f) => n + f.bytes.length, 0);
-    void masterSeedOfBytes;
+    verifyPublication(proof, payload.urls[0]!.address);
+    result.signatureHex = proof.signatureHex;
+    result.emptyEntrySeedHashHex = proofEntrySeedHashHex;
+    const recomputed = seedOfBytes(bBytes);
+    entryFile = { ...entryFile, bytes: bBytes, seed: recomputed.seed, seedHashHex: recomputed.seedHashHex };
+    transformed.set(entry, entryFile);
   }
 
+  // 同一 Seed Hash 只能对应一个 MIME；同哈希同 MIME 合并，异 MIME 明确失败。
+  const byHash = new Map<string, { mime: string; bytes: Uint8Array; seed: Uint8Array; rels: string[] }>();
+  for (const rel of [...transformed.keys()].sort()) {
+    const f = transformed.get(rel)!;
+    const prev = byHash.get(f.seedHashHex);
+    if (prev) {
+      if (prev.mime !== f.mime) {
+        throw new Error(`同一 Seed Hash 对应多个 MIME：${prev.rels[0]} (${prev.mime}) 与 ${rel} (${f.mime}) 均为 ${f.seedHashHex}，请修改内容或排除其一后重新构建`);
+      }
+      prev.rels.push(rel);
+      continue;
+    }
+    byHash.set(f.seedHashHex, { mime: f.mime, bytes: f.bytes, seed: f.seed, rels: [rel] });
+  }
+  const resources: AppManifestResource[] = [...byHash.values()].map((r) => ({ seed: r.seed, mime: r.mime, size: r.bytes.length }));
+  const pubHexBytes = Buffer.from(appPublicKeyHex, 'hex');
+  const { raw } = signAppManifest(
+    {
+      appPublicKey: new Uint8Array(pubHexBytes),
+      appVersion: opts.appVersion,
+      name: display.name,
+      description: display.description,
+      icon: { mediaType: iconMediaType(iconRel), data: iconFile.bytes },
+      entry: Buffer.from(entryFile.seedHashHex, 'hex'),
+      resources,
+    },
+    privLower,
+  );
+  // 回读验单
+  const parsed = parseAppManifest(raw);
+  if (Buffer.from(parsed.appPublicKey).toString('hex') !== appPublicKeyHex) throw new Error('manifest pubkey mismatch');
+  result.manifestRaw = raw;
+  result.manifestSeedHashHex = seedOfBytes(raw).seedHashHex;
+  result.entrySeedHashHex = entryFile.seedHashHex;
+  result.resourceCount = resources.length;
+  result.entryBytes = entryFile.bytes.length;
+  result.totalBytes = [...byHash.values()].reduce((sum, r) => sum + r.bytes.length, 0);
+  result.resources = [...byHash.entries()].map(([hash, r]) => ({ hash, mime: r.mime, size: r.bytes.length, bytes: r.bytes }));
   return result;
 }
