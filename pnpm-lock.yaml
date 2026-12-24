@@ -18,8 +18,8 @@ importers:
         specifier: ^8.19.2
         version: 8.19.2
       app-manifest-protocol:
-        specifier: file:../AppManifestProtocol/typescript
-        version: file:../AppManifestProtocol/typescript
+        specifier: 0.1.0
+        version: 0.1.0
       parse5:
         specifier: 7.3.0
         version: 7.3.0
@@ -336,8 +336,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  app-manifest-protocol@file:../AppManifestProtocol/typescript:
-    resolution: {directory: ../AppManifestProtocol/typescript, type: directory}
+  app-manifest-protocol@0.1.0:
+    resolution: {integrity: sha512-UE7X4WdMTcWRPsZG1G3cPJ0gQfr0aKK/JWAAhgwMbbOQ/51CeG7gwD3Rt3hoJPjC8BLOWadlUv4u1Td8XEWLuQ==}
     engines: {node: '>=20.19'}
 
   cborg@5.1.11:
@@ -584,7 +584,7 @@ snapshots:
 
   acorn@8.19.2: {}
 
-  app-manifest-protocol@file:../AppManifestProtocol/typescript:
+  app-manifest-protocol@0.1.0:
     dependencies:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0

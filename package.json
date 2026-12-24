@@ -27,7 +27,7 @@
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
     "acorn": "^8.19.2",
-    "app-manifest-protocol": "file:../AppManifestProtocol/typescript",
+    "app-manifest-protocol": "0.1.0",
     "parse5": "7.3.0"
   },
   "peerDependencies": {
